@@ -104,7 +104,7 @@ func NewAgent(cfg *config.Config) (*Agent, error) {
 		logger:               logger.New(logger.LogLevel(cfg.LogLevel)),
 		monitor:              monitor.NewMonitor(),
 		uuid:                 uuid,
-		version:              "Alpha-20260817.1-golang",
+		version:              "Alpha-20261231.1-golang",
 		country:              make(map[string]string),
 		countryRetryInterval: defaultCountryRetryInterval,
 		httpClient:           httpClient,
