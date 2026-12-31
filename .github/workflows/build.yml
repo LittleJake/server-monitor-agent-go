@@ -26,8 +26,9 @@ jobs:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         goos: ${{ matrix.goos }}
         goarch: ${{ matrix.goarch }}
+        project_path: ./cmd/agent
         pre_command: |
           apt-get update && apt-get install -y musl-tools && export CGO_ENABLED=0 && export CC=musl-gcc
         ldflags: '-s -w -extldflags "-static"'
-        extra_files: README.md .env.example
+        extra_files: README.md .env.example cacert.pem
         asset_name: server-monitor-agent-go-${{ matrix.goos }}-${{ matrix.goarch }}

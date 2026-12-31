@@ -8,13 +8,30 @@ server monitor agent with go implementation.
 
 [Server Monitor](https://github.com/LittleJake/server-monitor/)的探针节点脚本，支持多种系统。
 
-数据上报至Redis服务器，正在开发Go版本。
+Go 实现支持通过 Redis 或 HTTP 向 Server Monitor 上报监控数据。
 
 可注册使用免费Redis服务器：[redislab](https://redis.com/)、[aiven.io](https://console.aiven.io/)。
 
 ## 安装
 
-开发中
+### 配置和运行
+
+将 `.env.example` 复制为 `.env`，按部署环境修改 Redis 或 HTTP 上报配置，然后运行对应平台的程序。
+
+发布包包含可执行文件、`.env.example` 和 `cacert.pem`。如需使用自定义 CA 证书，将 `cacert.pem` 放在可执行文件旁；未提供时使用系统 CA 证书。
+
+### 从源码构建
+
+```bash
+go build -o server-monitor-agent ./cmd/agent
+```
+
+运行全部测试并检查代码：
+
+```bash
+go test ./...
+go vet ./...
+```
 
 ## Sponsors
 
