@@ -3,6 +3,17 @@ name: build-arm
 on:
   release:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Target release tag to build and upload assets to (e.g. 20261231.1)'
+        required: true
+        type: string
+      overwrite:
+        description: 'Overwrite existing release assets if already present'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
     contents: write
@@ -18,6 +29,8 @@ jobs:
         goarm: [5, 6, 7]
     steps:
     - uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.release_tag }}
     - uses: LittleJake/go-release-action@main
       continue-on-error: true
       with:
@@ -25,6 +38,8 @@ jobs:
         goos: ${{ matrix.goos }}
         goarch: ${{ matrix.goarch }}
         goarm: ${{ matrix.goarm }}
+        release_tag: ${{ inputs.release_tag }}
+        overwrite: ${{ inputs.overwrite || 'false' }}
         project_path: ./cmd/agent
         pre_command: |
           apt-get update && apt-get install -y musl-tools && export CGO_ENABLED=0 && export CC=musl-gcc
