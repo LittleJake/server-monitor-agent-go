@@ -27,6 +27,7 @@ type HTTPReporter struct {
 type HTTPConfig struct {
 	ServerURL   string
 	ServerToken string
+	UUID        string
 	UserAgent   string
 	Timeout     time.Duration
 	TLSConfig   *tls.Config
@@ -63,13 +64,19 @@ func (r *HTTPReporter) Send(stat, info map[string]interface{}) error {
 	}
 
 	baseURL := strings.TrimRight(r.config.ServerURL, "/")
+	endpointPath := func(name string) string {
+		if r.config.UUID != "" {
+			return fmt.Sprintf("/api/report/%s/%s", name, r.config.UUID)
+		}
+		return "/" + name
+	}
 	requests := []struct {
 		endpoint string
 		body     string
 	}{
-		{endpoint: "/hash", body: `{"ip": "none"}`},
-		{endpoint: "/info", body: string(jsonInfo)},
-		{endpoint: "/collection", body: string(jsonStat)},
+		{endpoint: endpointPath("hash"), body: `{"ip": "none"}`},
+		{endpoint: endpointPath("info"), body: string(jsonInfo)},
+		{endpoint: endpointPath("collection"), body: string(jsonStat)},
 	}
 	for _, request := range requests {
 		if _, err := r.doRequest(http.MethodPost, baseURL+request.endpoint, headers, request.body); err != nil {
@@ -125,6 +132,7 @@ type RedisConfig struct {
 	Password       string
 	IP             string
 	SSL            bool
+	TLSConfig      *tls.Config
 	RetentionTime  int
 	AliveCheckTime int
 	SocketTimeout  int
@@ -147,6 +155,9 @@ func NewRedisReporter(cfg *RedisConfig, uuid string) (*RedisReporter, error) {
 
 			if cfg.SSL {
 				dialOpts = append(dialOpts, redis.DialUseTLS(true))
+				if cfg.TLSConfig != nil {
+					dialOpts = append(dialOpts, redis.DialTLSConfig(cfg.TLSConfig))
+				}
 			}
 
 			c, err := redis.Dial("tcp", fmt.Sprintf("%s:%s", cfg.Host, cfg.Port), dialOpts...)
@@ -157,6 +168,9 @@ func NewRedisReporter(cfg *RedisConfig, uuid string) (*RedisReporter, error) {
 			return c, nil
 		},
 		TestOnBorrow: func(c redis.Conn, t time.Time) error {
+			if time.Since(t) < time.Minute {
+				return nil
+			}
 			_, err := c.Do("PING")
 			return err
 		},
@@ -234,26 +248,4 @@ func (r *RedisReporter) Send(stat, info map[string]interface{}) error {
 
 func (r *RedisReporter) Close() error {
 	return r.pool.Close()
-}
-
-// Factory 创建上报器
-type ReporterFactory struct{}
-
-func (f *ReporterFactory) Create(mode string, config interface{}, uuid string) (Reporter, error) {
-	switch mode {
-	case "http":
-		httpCfg, ok := config.(*HTTPConfig)
-		if !ok {
-			return nil, fmt.Errorf("invalid http config")
-		}
-		return NewHTTPReporter(httpCfg), nil
-	case "redis":
-		redisCfg, ok := config.(*RedisConfig)
-		if !ok {
-			return nil, fmt.Errorf("invalid redis config")
-		}
-		return NewRedisReporter(redisCfg, uuid)
-	default:
-		return nil, fmt.Errorf("unknown report mode: %s", mode)
-	}
 }

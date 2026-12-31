@@ -5,16 +5,27 @@ import (
 	"fmt"
 
 	"github.com/shirou/gopsutil/v4/cpu"
-	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
-	"github.com/shirou/gopsutil/v4/net"
+	"github.com/shirou/gopsutil/v4/sensors"
 )
 
 // GetTemperature 获取温度信息
 func (m *Monitor) GetTemperature() string {
-	// TODO: gopsutil sensors 在某些系统上不支持
-	// 使用其他方式获取温度
-	return "{}"
+	info, err := sensors.SensorsTemperatures()
+	if err != nil {
+		return "{}"
+	}
+
+	temperature := make(map[string]float64, len(info))
+	for _, sensor := range info {
+		temperature[sensor.SensorKey] = sensor.Temperature
+	}
+
+	data, err := json.Marshal(temperature)
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
 }
 
 // GetLoad 获取 CPU 负载
@@ -24,36 +35,42 @@ func (m *Monitor) GetLoad() string {
 		return "{}"
 	}
 
-	if m.cpuFormer == nil {
+	m.mu.Lock()
+	if len(m.cpuFormer) == 0 {
 		m.cpuFormer = cpuTimes
+		m.mu.Unlock()
 		return "{}"
 	}
 
 	prev := m.cpuFormer[0]
 	curr := cpuTimes[0]
+	m.cpuFormer = cpuTimes
+	m.mu.Unlock()
 
 	total := (curr.User - prev.User) + (curr.System - prev.System) +
 		(curr.Idle - prev.Idle) + (curr.Nice - prev.Nice) +
 		(curr.Iowait - prev.Iowait) + (curr.Irq - prev.Irq) +
-		(curr.Softirq - prev.Softirq) + (curr.Steal - prev.Steal)
+		(curr.Softirq - prev.Softirq) + (curr.Steal - prev.Steal) +
+		(curr.Guest - prev.Guest) + (curr.GuestNice - prev.GuestNice)
 
-	if total == 0 {
+	if total <= 0 {
 		return "{}"
 	}
 
 	percentages := map[string]string{
-		"user":    fmt.Sprintf("%.2f", ((curr.User-prev.User)/total)*100),
-		"system":  fmt.Sprintf("%.2f", ((curr.System-prev.System)/total)*100),
-		"idle":    fmt.Sprintf("%.2f", ((curr.Idle-prev.Idle)/total)*100),
-		"nice":    fmt.Sprintf("%.2f", ((curr.Nice-prev.Nice)/total)*100),
-		"iowait":  fmt.Sprintf("%.2f", ((curr.Iowait-prev.Iowait)/total)*100),
-		"irq":     fmt.Sprintf("%.2f", ((curr.Irq-prev.Irq)/total)*100),
-		"softirq": fmt.Sprintf("%.2f", ((curr.Softirq-prev.Softirq)/total)*100),
-		"steal":   fmt.Sprintf("%.2f", ((curr.Steal-prev.Steal)/total)*100),
+		"user":       fmt.Sprintf("%.2f", ((curr.User-prev.User)/total)*100),
+		"system":     fmt.Sprintf("%.2f", ((curr.System-prev.System)/total)*100),
+		"idle":       fmt.Sprintf("%.2f", ((curr.Idle-prev.Idle)/total)*100),
+		"nice":       fmt.Sprintf("%.2f", ((curr.Nice-prev.Nice)/total)*100),
+		"iowait":     fmt.Sprintf("%.2f", ((curr.Iowait-prev.Iowait)/total)*100),
+		"irq":        fmt.Sprintf("%.2f", ((curr.Irq-prev.Irq)/total)*100),
+		"softirq":    fmt.Sprintf("%.2f", ((curr.Softirq-prev.Softirq)/total)*100),
+		"steal":      fmt.Sprintf("%.2f", ((curr.Steal-prev.Steal)/total)*100),
+		"guest":      fmt.Sprintf("%.2f", ((curr.Guest-prev.Guest)/total)*100),
+		"guest_nice": fmt.Sprintf("%.2f", ((curr.GuestNice-prev.GuestNice)/total)*100),
 	}
 
 	data, _ := json.Marshal(percentages)
-	m.cpuFormer = cpuTimes
 
 	return string(data)
 }
@@ -72,15 +89,15 @@ func (m *Monitor) GetMemInfo() string {
 
 	info := map[string]interface{}{
 		"Mem": map[string]interface{}{
-			"total":   fmt.Sprintf("%.2f", float32(memory.Total)/1024/1024),
-			"used":    fmt.Sprintf("%.2f", float32(memory.Used)/1024/1024),
-			"free":    fmt.Sprintf("%.2f", float32(memory.Free)/1024/1024),
+			"total":   fmt.Sprintf("%.2f", float64(memory.Total)/1024/1024),
+			"used":    fmt.Sprintf("%.2f", float64(memory.Used)/1024/1024),
+			"free":    fmt.Sprintf("%.2f", float64(memory.Free)/1024/1024),
 			"percent": fmt.Sprintf("%.2f", memory.UsedPercent),
 		},
 		"Swap": map[string]interface{}{
-			"total":   fmt.Sprintf("%.2f", float32(swapMemory.Total)/1024/1024),
-			"used":    fmt.Sprintf("%.2f", float32(swapMemory.Used)/1024/1024),
-			"free":    fmt.Sprintf("%.2f", float32(swapMemory.Free)/1024/1024),
+			"total":   fmt.Sprintf("%.2f", float64(swapMemory.Total)/1024/1024),
+			"used":    fmt.Sprintf("%.2f", float64(swapMemory.Used)/1024/1024),
+			"free":    fmt.Sprintf("%.2f", float64(swapMemory.Free)/1024/1024),
 			"percent": fmt.Sprintf("%.2f", swapMemory.UsedPercent),
 		},
 	}
@@ -89,30 +106,10 @@ func (m *Monitor) GetMemInfo() string {
 	return string(data)
 }
 
-// GetConnections 获取连接详情
-func (m *Monitor) GetConnectionDetail() string {
-	tcp, _ := net.Connections("tcp")
-	udp, _ := net.Connections("udp")
-	return fmt.Sprintf("TCP: %v, UDP: %v", len(tcp), len(udp))
-}
-
-// GetLoadAvgDetail 获取详细负载
-func (m *Monitor) GetLoadAvgDetail() string {
-	loadAvg, err := load.Avg()
-	if err != nil {
-		return "{}"
-	}
-
-	data, _ := json.Marshal(map[string]float64{
-		"load1":  loadAvg.Load1,
-		"load5":  loadAvg.Load5,
-		"load15": loadAvg.Load15,
-	})
-	return string(data)
-}
-
 // Close 清理资源
 func (m *Monitor) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.netFormer = nil
 	m.ioFormer = nil
 	m.cpuFormer = nil
@@ -121,14 +118,14 @@ func (m *Monitor) Close() {
 // GetAggregateStat 获取聚合统计信息
 func (m *Monitor) GetAggregateStat() map[string]interface{} {
 	return map[string]interface{}{
-		"Battery": "{}",
-		"Disk":    m.GetDiskInfo(m.diskOptsExclude, m.diskFSExclude, m.diskExclude),
-		"Fan":     "{}",
-		"IO":      m.GetIO(),
-		"Load":    m.GetLoad(),
-		"Memory":  m.GetMemInfo(),
-		"Network": m.GetNetwork(),
-		"Ping":    "{}",
-		"Thermal": m.GetTemperature(),
+		"Battery": json.RawMessage(m.GetBattery()),
+		"Disk":    json.RawMessage(m.GetDiskInfo(m.diskOptsExclude, m.diskFSExclude, m.diskExclude)),
+		"Fan":     json.RawMessage("{}"),
+		"IO":      json.RawMessage(m.GetIO()),
+		"Load":    json.RawMessage(m.GetLoad()),
+		"Memory":  json.RawMessage(m.GetMemInfo()),
+		"Network": json.RawMessage(m.GetNetwork()),
+		"Ping":    json.RawMessage("{}"),
+		"Thermal": json.RawMessage(m.GetTemperature()),
 	}
 }

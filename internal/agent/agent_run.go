@@ -1,12 +1,21 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/LittleJake/server-monitor-agent-go/internal/reporter"
+)
+
+const defaultReportInterval = 60 * time.Second
+
+var (
+	ipv4MaskPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
+	ipv6MaskPattern = regexp.MustCompile(`[a-fA-F0-9]*:`)
 )
 
 // createReporter 创建数据上报器
@@ -17,8 +26,9 @@ func (a *Agent) createReporter() (reporter.Reporter, error) {
 			Host:           a.config.RedisHost,
 			Port:           a.config.RedisPort,
 			Password:       a.config.RedisPassword,
-			IP:             a.ipv4,
+			IP:             ipOrNone(a.ipv4),
 			SSL:            a.config.SSL,
+			TLSConfig:      a.tlsConfig,
 			RetentionTime:  a.config.RetentionTime,
 			AliveCheckTime: a.config.AliveCheckTime,
 			SocketTimeout:  a.config.SocketTimeout,
@@ -28,6 +38,7 @@ func (a *Agent) createReporter() (reporter.Reporter, error) {
 		httpCfg := &reporter.HTTPConfig{
 			ServerURL:   a.config.ServerURL,
 			ServerToken: a.config.ServerToken,
+			UUID:        a.uuid,
 			UserAgent:   a.version + " +https://github.com/LittleJake/server-monitor-agent-go",
 			Timeout:     time.Duration(a.config.SocketTimeout) * time.Second,
 			TLSConfig:   a.tlsConfig,
@@ -51,6 +62,26 @@ func (a *Agent) Run() (runErr error) {
 			runErr = errors.Join(runErr, fmt.Errorf("close reporter: %w", err))
 		}
 	}()
+	defer a.closeResources()
+
+	if !a.config.ReportOnce && !a.hasCountry() {
+		retryCtx, cancelRetry := context.WithCancel(a.ctx)
+		var retryWg sync.WaitGroup
+		retryWg.Add(1)
+		go func() {
+			defer retryWg.Done()
+			a.retryFetchCountry(retryCtx)
+		}()
+		defer func() {
+			cancelRetry()
+			retryWg.Wait()
+		}()
+	}
+
+	reportInterval := time.Duration(a.config.ReportTime) * time.Second
+	if reportInterval <= 0 {
+		reportInterval = defaultReportInterval
+	}
 
 	for {
 		select {
@@ -65,12 +96,10 @@ func (a *Agent) Run() (runErr error) {
 				return nil
 			}
 
-			timer := time.NewTimer(time.Duration(a.config.ReportTime) * time.Second)
+			timer := time.NewTimer(reportInterval)
 			select {
 			case <-a.ctx.Done():
-				if !timer.Stop() {
-					<-timer.C
-				}
+				timer.Stop()
 				return nil
 			case <-timer.C:
 			}
@@ -95,13 +124,29 @@ func (a *Agent) report(r reporter.Reporter) error {
 
 // getInfo 获取系统信息
 func (a *Agent) getInfo() map[string]interface{} {
+	countryName, countryCode := a.getCountry()
+	if countryName == "" {
+		countryName = "Unknown"
+	}
+	if countryCode == "" {
+		countryCode = "Unknown"
+	}
+	ipv4 := "None"
+	if a.ipv4 != "" {
+		ipv4 = ipv4MaskPattern.ReplaceAllString(a.ipv4, "*.*.*")
+	}
+	ipv6 := "None"
+	if a.ipv6 != "" {
+		ipv6 = ipv6MaskPattern.ReplaceAllString(a.ipv6, "*:")
+	}
+
 	return map[string]interface{}{
 		"Connection":     a.monitor.GetConnections(),
-		"Country":        a.country["country_name"],
-		"Country Code":   a.country["country_code"],
+		"Country":        countryName,
+		"Country Code":   countryCode,
 		"CPU":            a.monitor.GetCPUInfo(),
-		"IPV4":           a.replaceString(a.ipv4, `\d+\.\d+\.\d+`, "*.*.*"),
-		"IPV6":           a.replaceString(a.ipv6, `[a-fA-F0-9:]+`, "*"),
+		"IPV4":           ipv4,
+		"IPV6":           ipv6,
 		"Load Average":   a.monitor.GetLoadAvg(),
 		"Process":        a.monitor.GetProcessNum(),
 		"System Version": a.monitor.GetSysVersion(),
@@ -112,7 +157,9 @@ func (a *Agent) getInfo() map[string]interface{} {
 	}
 }
 
-func (a *Agent) replaceString(input, pattern, replacement string) string {
-	re := regexp.MustCompile(pattern)
-	return re.ReplaceAllString(input, replacement)
+func ipOrNone(ip string) string {
+	if ip == "" {
+		return "None"
+	}
+	return ip
 }

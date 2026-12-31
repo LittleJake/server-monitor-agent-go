@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/LittleJake/server-monitor-agent-go/internal/config"
@@ -17,20 +18,25 @@ import (
 	"github.com/LittleJake/server-monitor-agent-go/internal/utils"
 )
 
+const defaultCountryRetryInterval = 5 * time.Minute
+
 // Agent 服务器监控代理
 type Agent struct {
-	config     *config.Config
-	logger     *logger.Logger
-	monitor    *monitor.Monitor
-	uuid       string
-	version    string
-	country    map[string]string
-	ipv4       string
-	ipv6       string
-	httpClient *http.Client
-	tlsConfig  *tls.Config
-	ctx        context.Context
-	cancel     context.CancelFunc
+	config               *config.Config
+	logger               *logger.Logger
+	monitor              *monitor.Monitor
+	uuid                 string
+	version              string
+	countryMu            sync.RWMutex
+	country              map[string]string
+	countryRetryInterval time.Duration
+	ipv4                 string
+	ipv6                 string
+	httpClient           *http.Client
+	tlsConfig            *tls.Config
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	closeOnce            sync.Once
 }
 
 // NewAgent 创建新的 Agent 实例
@@ -55,10 +61,6 @@ func NewAgent(cfg *config.Config) (*Agent, error) {
 			return nil, fmt.Errorf("failed to get executable path: %w", err)
 		}
 		execDir = filepath.Dir(execPath)
-	}
-	uuidDir := cfg.ExecDir
-	if uuidDir == "" {
-		uuidDir = execDir
 	}
 
 	caCertPath := filepath.Join(execDir, "cacert.pem")
@@ -86,60 +88,39 @@ func NewAgent(cfg *config.Config) (*Agent, error) {
 			DialContext: (&net.Dialer{
 				Timeout:   15 * time.Second,
 				KeepAlive: 15 * time.Second,
-				Resolver:  newResolver(),
 			}).DialContext,
 		},
 	}
 
 	// 加载 UUID
-	uuid, err := utils.LoadUUID(uuidDir)
+	uuid, err := utils.LoadUUID(execDir)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("failed to load UUID: %w", err)
 	}
 
 	agent := &Agent{
-		config:     cfg,
-		logger:     logger.New(logger.LogLevel(cfg.LogLevel)),
-		monitor:    monitor.NewMonitor(),
-		uuid:       uuid,
-		version:    "Alpha-20260817.1-golang",
-		country:    make(map[string]string),
-		httpClient: httpClient,
-		tlsConfig:  tlsConfig,
-		ctx:        ctx,
-		cancel:     cancel,
+		config:               cfg,
+		logger:               logger.New(logger.LogLevel(cfg.LogLevel)),
+		monitor:              monitor.NewMonitor(),
+		uuid:                 uuid,
+		version:              "Alpha-20260817.1-golang",
+		country:              make(map[string]string),
+		countryRetryInterval: defaultCountryRetryInterval,
+		httpClient:           httpClient,
+		tlsConfig:            tlsConfig,
+		ctx:                  ctx,
+		cancel:               cancel,
 	}
 	agent.monitor.SetDiskExclusions(cfg.DiskOptsExclude, cfg.DiskFSExclude, cfg.DiskExclude)
 
 	// 获取 IP 和地理位置信息
 	if err := agent.fetchIPInfo(); err != nil {
 		agent.logger.Error(fmt.Sprintf("Failed to fetch IP info: %v", err))
+	} else {
+		countryName, countryCode := agent.getCountry()
+		agent.logger.Info(fmt.Sprintf("Fetched country info: %s (%s)", countryName, countryCode))
 	}
 
 	return agent, nil
-}
-
-func newResolver() *net.Resolver {
-	dnsServers := []string{
-		"8.8.8.8:53",
-		"[2001:4860:4860::8844]:53",
-		"1.1.1.1:53",
-		"[2606:4700:4700::1111]:53",
-	}
-	return &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			d := net.Dialer{Timeout: 1500 * time.Millisecond}
-			var lastErr error
-			for _, dns := range dnsServers {
-				conn, err := d.DialContext(ctx, "udp", dns)
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-			}
-			return nil, lastErr
-		},
-	}
 }

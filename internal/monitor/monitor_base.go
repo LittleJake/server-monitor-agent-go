@@ -3,6 +3,8 @@ package monitor
 import (
 	"fmt"
 	"strings"
+	"sync"
+	"unicode"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/host"
@@ -13,6 +15,7 @@ import (
 
 // Monitor 监控器结构体（消除全局变量）
 type Monitor struct {
+	mu              sync.Mutex
 	netFormer       []net.IOCountersStat
 	ioFormer        *ioCounters
 	cpuFormer       []cpu.TimesStat
@@ -23,7 +26,11 @@ type Monitor struct {
 
 type ioCounters struct {
 	readBytes  uint64
+	readCount  uint64
+	readTime   uint64
 	writeBytes uint64
+	writeCount uint64
+	writeTime  uint64
 }
 
 // NewMonitor 创建新的监控器实例
@@ -44,14 +51,23 @@ func (m *Monitor) GetThroughput() string {
 		return "↓0.00 GB / ↑0.00 GB"
 	}
 
-	rx := float32(counters[0].BytesRecv) / 1024 / 1024 / 1024
-	tx := float32(counters[0].BytesSent) / 1024 / 1024 / 1024
+	return formatThroughput(counters[0].BytesRecv, counters[0].BytesSent)
+}
 
+func formatThroughput(bytesRecv, bytesSent uint64) string {
+	const gb = 1024 * 1024 * 1024
+	rx := float64(bytesRecv) / gb
+	tx := float64(bytesSent) / gb
+
+	rxStr := fmt.Sprintf("↓%.2f GB", rx)
 	if rx > 1024 {
-		rx = rx / 1024
-		return fmt.Sprintf("↓%.2f TB / ↑%.2f TB", rx, tx)
+		rxStr = fmt.Sprintf("↓%.2f TB", rx/1024)
 	}
-	return fmt.Sprintf("↓%.2f GB / ↑%.2f GB", rx, tx)
+	txStr := fmt.Sprintf("↑%.2f GB", tx)
+	if tx > 1024 {
+		txStr = fmt.Sprintf("↑%.2f TB", tx/1024)
+	}
+	return rxStr + " / " + txStr
 }
 
 // GetProcessNum 获取进程数量
@@ -109,7 +125,27 @@ func (m *Monitor) GetSysVersion() string {
 		platform = info.OS
 	}
 
-	return fmt.Sprintf("%s %s", strings.Title(platform), strings.Title(info.PlatformVersion))
+	return fmt.Sprintf("%s %s", titleWords(platform), titleWords(info.PlatformVersion))
+}
+
+func titleWords(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	startOfWord := true
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			startOfWord = true
+			b.WriteRune(r)
+			continue
+		}
+		if startOfWord {
+			b.WriteRune(unicode.ToTitle(r))
+			startOfWord = false
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // GetLoadAvg 获取平均负载
